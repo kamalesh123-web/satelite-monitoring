@@ -1,0 +1,6 @@
+{
+  "name": "kamx",
+  "description": "Interactive 3D Mission Parameters & Deep-Space Telemetry Dashboard",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
