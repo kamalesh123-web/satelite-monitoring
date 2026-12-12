@@ -41,7 +41,7 @@ export function createStarfieldSystem(): StarfieldSystem {
   const group = new THREE.Group();
 
   // 1. Dense deep-sky pinpoint stars with galactic plane clustering (Points)
-  const dustCount = 950;
+  const dustCount = 2400;
   const positions = new Float32Array(dustCount * 3);
   const colors = new Float32Array(dustCount * 3);
   const color = new THREE.Color();
@@ -52,7 +52,7 @@ export function createStarfieldSystem(): StarfieldSystem {
     const u = ((i * 0.61803398875) % 1) * 2 - 1;
     const phi = inBand ? Math.acos(u * 0.32) : Math.acos(u);
     const theta = ((i * 2.3999632297) % (Math.PI * 2));
-    const r = 34 + ((i * 19) % 36);
+    const r = 32 + ((i * 19) % 48);
 
     let x = r * Math.sin(phi) * Math.cos(theta);
     let y = r * Math.cos(phi);
@@ -91,7 +91,7 @@ export function createStarfieldSystem(): StarfieldSystem {
 
   const starTex = createSoftGlowTexture('rgba(255,255,255,1)', 'rgba(210,230,255,0.45)');
   const pointsMat = new THREE.PointsMaterial({
-    size: 0.36,
+    size: 0.44,
     map: starTex,
     vertexColors: true,
     transparent: true,
@@ -104,7 +104,7 @@ export function createStarfieldSystem(): StarfieldSystem {
   group.add(starPoints);
 
   // 2. Hero bright navigational stars (InstancedMesh)
-  const heroCount = 120;
+  const heroCount = 240;
   const heroGeo = new THREE.OctahedronGeometry(0.06, 0);
   const heroMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
   const heroStars = new THREE.InstancedMesh(heroGeo, heroMat, heroCount);
@@ -113,7 +113,7 @@ export function createStarfieldSystem(): StarfieldSystem {
   for (let i = 0; i < heroCount; i++) {
     const phi = Math.acos(1 - (2 * (i + 0.5)) / heroCount);
     const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-    const r = 28 + ((i * 23) % 28);
+    const r = 28 + ((i * 23) % 34);
 
     dummy.position.set(
       r * Math.sin(phi) * Math.cos(theta),
@@ -313,7 +313,7 @@ function createCraggyRockGeometry(): THREE.BufferGeometry {
 }
 
 export function createAsteroidBelt(): AsteroidBeltSystem {
-  const count = 48;
+  const count = 14;
   const rockGeo = createCraggyRockGeometry();
   const rockMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -329,9 +329,9 @@ export function createAsteroidBelt(): AsteroidBeltSystem {
   const tint = new THREE.Color();
 
   for (let i = 0; i < count; i++) {
-    // Deterministic seeded distribution across outer space corridor (r = 6.6 .. 13.5)
+    // Sparse distribution across outer space corridor (r = 7.4 .. 13.8)
     const rNorm = ((i * 37) % 100) / 100;
-    const radius = 6.6 + rNorm * 6.9;
+    const radius = 7.4 + rNorm * 6.4;
     const angle = ((i * 2.39996) % (Math.PI * 2));
     const speed = (0.045 + (1 - rNorm) * 0.055) * (i % 5 === 0 ? 1.25 : 1);
     const inclination = (((i * 53) % 100) / 100 - 0.5) * 0.95; // spread across orbital inclinations

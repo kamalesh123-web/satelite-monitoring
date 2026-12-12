@@ -1,3 +1,4 @@
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { useEffect, useRef, useState } from 'react';
 import { spatialAudio } from './audio/spatialTelemetryAudio';
 import {
@@ -10,7 +11,16 @@ import { MissionParamsPanel } from './components/MissionParamsPanel';
 import { OrbitalViewport3D } from './components/OrbitalViewport3D';
 import { TelemetryCards } from './components/TelemetryCards';
 import { TelemetryWaveform } from './components/TelemetryWaveform';
+import { auth, googleProvider } from './firebase';
 import {
+  clearSyncLogsInFirestore,
+  commitMissionAndLogToFirestore,
+  ensureUserProfile,
+  subscribeUserMissions,
+  subscribeUserSyncLogs,
+} from './services/firestoreSync';
+import {
+  cloneDefaults,
   loadMissionParams,
   loadSyncLog,
   MISSION_DEFAULTS,
@@ -81,8 +91,17 @@ export default function App() {
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [sessionSeconds, setSessionSeconds] = useState<number>(0);
-  const [dbMode, setDbMode] = useState<'postgresql' | 'local-file' | 'offline'>('local-file');
+  const [dbMode, setDbMode] = useState<'firestore' | 'postgresql' | 'local-file' | 'offline'>('local-file');
   const [audioEnabled, setAudioEnabled] = useState<boolean>(false);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+  const [fatalFirestoreError, setFatalFirestoreError] = useState<Error | null>(null);
+  const knownCloudMissionIdsRef = useRef<Set<MissionId>>(new Set());
+
+  if (fatalFirestoreError) {
+    throw fatalFirestoreError;
+  }
 
   const solarFlareActive = flareSecondsLeft > 0;
   const currentParams = paramsByMission[activeMission];
@@ -94,6 +113,74 @@ export default function App() {
   }, [isDark]);
 
   useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+
+    if (firebaseUser) {
+      let active = true;
+      let unsubMissions: (() => void) | undefined;
+      let unsubLogs: (() => void) | undefined;
+
+      setSyncStatus('Connecting to Cloud Firestore...');
+      ensureUserProfile(firebaseUser)
+        .then(() => {
+          if (!active) return;
+          setDbMode('firestore');
+          setSyncStatus(`Connected · Firestore (${firebaseUser.displayName || 'Operator'})`);
+
+          unsubMissions = subscribeUserMissions(
+            firebaseUser.uid,
+            (cloudMissions, ids) => {
+              knownCloudMissionIdsRef.current = ids;
+              if (ids.size === 0) return;
+              setParamsByMission((prev) => {
+                const merged = { ...cloneDefaults(), ...prev };
+                for (const id of MISSION_ORDER) {
+                  if (cloudMissions[id]) {
+                    merged[id] = cloudMissions[id]!;
+                  }
+                }
+                saveMissionParams(merged);
+                return merged;
+              });
+            },
+            (err) => {
+              setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+            }
+          );
+
+          unsubLogs = subscribeUserSyncLogs(
+            firebaseUser.uid,
+            (entries) => {
+              if (entries.length > 0) {
+                setSyncLog(entries);
+                saveSyncLog(entries);
+              }
+            },
+            (err) => {
+              setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+            }
+          );
+        })
+        .catch((err) => {
+          if (!active) return;
+          setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+        });
+
+      return () => {
+        active = false;
+        unsubMissions?.();
+        unsubLogs?.();
+      };
+    }
+
     let active = true;
     fetch('/api/v1/missions')
       .then(async (res) => {
@@ -126,7 +213,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [authReady, firebaseUser]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -255,10 +342,65 @@ export default function App() {
     }
   };
 
+  const handleSignInGoogle = async () => {
+    setAuthBusy(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      setSyncStatus('Signed in · Cloud Firestore synced');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in cancelled';
+      setSyncStatus(`Auth notice: ${msg.slice(0, 60)}`);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOutGoogle = async () => {
+    setAuthBusy(true);
+    try {
+      await signOut(auth);
+      knownCloudMissionIdsRef.current = new Set();
+      setSyncStatus('Signed out · Local storage active');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   const handleCommitParameters = async () => {
     const snap = paramsByMission[activeMission];
     saveMissionParams(paramsByMission);
     setSyncStatus(`Syncing ${activeMission}...`);
+
+    const now = new Date();
+    const timeLabel = now.toISOString().slice(11, 19) + ' UTC';
+    const localEntry: SyncLogEntry = {
+      id: `${Date.now()}-${activeMission}`,
+      timestamp: timeLabel,
+      mission: activeMission,
+      summary: `INC ${snap.inclination.toFixed(1)}° · VEL ${snap.velocity.toFixed(
+        1
+      )} km/s · CRYO ${snap.cryo.toFixed(1)} K · GAIN ${snap.gain.toFixed(1)} dBi`,
+      endpoint: firebaseUser ? 'Cloud Firestore -> Synced' : 'Local Fallback -> Saved',
+      snapshot: { ...snap },
+    };
+
+    if (firebaseUser) {
+      try {
+        await commitMissionAndLogToFirestore(
+          firebaseUser.uid,
+          activeMission,
+          snap,
+          localEntry,
+          knownCloudMissionIdsRef.current
+        );
+        knownCloudMissionIdsRef.current.add(activeMission);
+        setDbMode('firestore');
+        setSyncStatus(`Firestore -> ${activeMission} Committed`);
+      } catch (err) {
+        setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+      }
+      return;
+    }
 
     try {
       const res = await fetch(`/api/v1/missions/${encodeURIComponent(activeMission)}`, {
@@ -282,19 +424,7 @@ export default function App() {
         }`
       );
     } catch {
-      const now = new Date();
-      const timeLabel = now.toISOString().slice(11, 19) + ' UTC';
-      const entry: SyncLogEntry = {
-        id: `${Date.now()}-${activeMission}`,
-        timestamp: timeLabel,
-        mission: activeMission,
-        summary: `INC ${snap.inclination.toFixed(1)}° · VEL ${snap.velocity.toFixed(
-          1
-        )} km/s · CRYO ${snap.cryo.toFixed(1)} K · GAIN ${snap.gain.toFixed(1)} dBi`,
-        endpoint: `Local Fallback -> Saved`,
-        snapshot: { ...snap },
-      };
-      const nextLog = [entry, ...syncLog].slice(0, 50);
+      const nextLog = [localEntry, ...syncLog].slice(0, 50);
       setSyncLog(nextLog);
       saveSyncLog(nextLog);
       setDbMode('offline');
@@ -320,6 +450,33 @@ export default function App() {
     setActiveMission(mission);
     setActiveNav('orbital');
 
+    if (firebaseUser) {
+      const restoreEntry: SyncLogEntry = {
+        id: `${Date.now()}-${mission}-restore`,
+        timestamp: new Date().toISOString().slice(11, 19) + ' UTC',
+        mission,
+        summary: `Restored · INC ${snapshot.inclination.toFixed(1)}° · VEL ${snapshot.velocity.toFixed(
+          1
+        )} km/s`,
+        endpoint: 'Cloud Firestore -> Restored',
+        snapshot: { ...snapshot },
+      };
+      try {
+        await commitMissionAndLogToFirestore(
+          firebaseUser.uid,
+          mission,
+          snapshot,
+          restoreEntry,
+          knownCloudMissionIdsRef.current
+        );
+        knownCloudMissionIdsRef.current.add(mission);
+        setSyncStatus(`Restored ${mission} in Cloud Firestore`);
+      } catch (err) {
+        setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+      }
+      return;
+    }
+
     try {
       const res = await fetch(`/api/v1/missions/${encodeURIComponent(mission)}/restore`, {
         method: 'POST',
@@ -342,8 +499,18 @@ export default function App() {
   };
 
   const handleClearLog = async () => {
+    const previousIds = syncLog.map((e) => e.id);
     setSyncLog([]);
     saveSyncLog([]);
+    if (firebaseUser) {
+      try {
+        await clearSyncLogsInFirestore(firebaseUser.uid, previousIds);
+        setSyncStatus('Cleared Cloud Firestore sync log');
+      } catch (err) {
+        setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+      }
+      return;
+    }
     try {
       await fetch('/api/v1/sync-log', { method: 'DELETE' });
       setSyncStatus(`Cleared ${dbMode === 'postgresql' ? 'PostgreSQL' : 'Backend'} sync log`);
@@ -447,25 +614,65 @@ export default function App() {
           </div>
         </div>
 
-        {/* System Stack Status Footer */}
-        <div className="p-gutter-md rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-xs">
-          <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
-            <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-              Telemetry Stream
-            </span>
-            <span
-              className={`inline-flex items-center px-gutter-sm py-gutter-xs rounded-full font-label text-label-md ${
-                solarFlareActive
-                  ? 'bg-warning-container text-on-warning-container'
-                  : 'bg-success-container text-on-success-container'
-              }`}
-            >
-              {solarFlareActive ? `Flare (${flareSecondsLeft}s)` : 'Nominal'}
+        {/* Firebase Cloud Auth + System Stack Status Footer */}
+        <div className="flex flex-col gap-gutter-md">
+          <div className="p-gutter-md rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-sm">
+            <div className="flex items-center justify-between gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Cloud Sync
+              </span>
+              <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary">
+                {firebaseUser ? 'Firestore' : 'Guest'}
+              </span>
+            </div>
+            {firebaseUser ? (
+              <div className="flex flex-col gap-gutter-xs">
+                <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                  {firebaseUser.displayName || firebaseUser.email}
+                </span>
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={handleSignOutGoogle}
+                  className="w-full px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface hover:opacity-90 font-label text-label-md transition-opacity duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  Sign Out
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={!authReady || authBusy}
+                onClick={handleSignInGoogle}
+                className="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 font-label text-label-md transition-opacity duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                  cloud_sync
+                </span>
+                <span>{authBusy ? 'Signing In...' : 'Sign in with Google'}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="p-gutter-md rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-xs">
+            <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Telemetry Stream
+              </span>
+              <span
+                className={`inline-flex items-center px-gutter-sm py-gutter-xs rounded-full font-label text-label-md ${
+                  solarFlareActive
+                    ? 'bg-warning-container text-on-warning-container'
+                    : 'bg-success-container text-on-success-container'
+                }`}
+              >
+                {solarFlareActive ? `Flare (${flareSecondsLeft}s)` : 'Nominal'}
+              </span>
+            </div>
+            <span className="font-mono text-mono-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+              {solarFlareActive ? 'EM Interference · High Noise' : '60 fps 3D · 24.6 GHz'}
             </span>
           </div>
-          <span className="font-mono text-mono-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-            {solarFlareActive ? 'EM Interference · High Noise' : '60 fps 3D · 24.6 GHz'}
-          </span>
         </div>
       </aside>
 

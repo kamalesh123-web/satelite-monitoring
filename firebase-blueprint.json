@@ -1,0 +1,161 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated mission control operator profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "MissionConfig": {
+      "title": "MissionConfig",
+      "description": "Persisted orbital, attitude, cryogenic, and RF parameters for a spacecraft mission.",
+      "type": "object",
+      "properties": {
+        "missionId": {
+          "type": "string",
+          "enum": ["Kepler-Array", "Helios-4", "Europa-Clip"],
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orbit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "alt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "inclination": { "type": "number" },
+        "velocity": { "type": "number" },
+        "cryo": { "type": "number" },
+        "gain": { "type": "number" },
+        "yawTrim": { "type": "number" },
+        "pitchTrim": { "type": "number" },
+        "rollTrim": { "type": "number" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "missionId",
+        "ownerId",
+        "orbit",
+        "alt",
+        "inclination",
+        "velocity",
+        "cryo",
+        "gain",
+        "yawTrim",
+        "pitchTrim",
+        "rollTrim",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncLogRecord": {
+      "title": "SyncLogRecord",
+      "description": "Immutable parameter commit or snapshot restore audit entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestampLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "mission": {
+          "type": "string",
+          "enum": ["Kepler-Array", "Helios-4", "Europa-Clip"],
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "snapshot": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "timestampLabel",
+        "mission",
+        "summary",
+        "endpoint",
+        "snapshot",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Operator profile record owning mission configurations and sync logs."
+    },
+    "/users/{userId}/missions/{missionId}": {
+      "schema": { "$ref": "#/entities/MissionConfig" },
+      "description": "Per-operator spacecraft mission parameters."
+    },
+    "/users/{userId}/syncLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SyncLogRecord" },
+      "description": "Per-operator parameter commit and restore audit entries."
+    }
+  }
+}
